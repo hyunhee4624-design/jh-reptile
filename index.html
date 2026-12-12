@@ -1073,7 +1073,7 @@
         name.textContent = g.name;
         const kind = document.createElement("span");
         kind.className = "admin-row-kind";
-        kind.textContent = isNfs(g) ? "부모" : "분양";
+        kind.textContent = isNfs(g) ? "부모" : "(분양)";
         const num = document.createElement("span");
         num.className = "admin-row-num";
         num.textContent = fmtCount(views);
