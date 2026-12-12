@@ -687,6 +687,104 @@
     text-overflow: ellipsis;
     pointer-events: none;
   }
+
+  /* '사장님 전용 관리' 박스는 공개 사이트에서 숨기고, 관리자 모드(?admin=)에서만 보입니다. */
+  .owner-box { display: none; }
+  html.admin .owner-box { display: flex; }
+
+  /* 관리자 통계 패널 (?admin=jh2026 에서만 자바스크립트가 만들어 넣습니다) */
+  .admin-panel {
+    background: var(--forest);
+    color: var(--forest-ink);
+    border: 1px solid rgba(229, 174, 50, 0.55);
+    border-radius: 20px;
+    padding: 14px 16px;
+    margin-bottom: 12px;
+    box-shadow: var(--shadow);
+  }
+  .admin-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .admin-head strong { font-size: 15px; letter-spacing: 0.01em; }
+  .admin-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(245, 230, 184, 0.45);
+    color: rgba(245, 230, 184, 0.9);
+  }
+  .admin-refresh {
+    margin-left: auto;
+    padding: 7px 13px;
+    border: none;
+    border-radius: 10px;
+    background: var(--gold);
+    color: #1A1915;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .admin-refresh[disabled] { opacity: 0.6; cursor: default; }
+  .admin-summary {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .admin-stat {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(245, 230, 184, 0.16);
+    border-radius: 12px;
+    padding: 9px 11px;
+  }
+  .admin-stat-label {
+    display: block;
+    font-size: 11.5px;
+    color: rgba(245, 230, 184, 0.82);
+    margin-bottom: 2px;
+  }
+  .admin-stat strong {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 20px;
+    color: var(--gold);
+  }
+  .admin-list-title {
+    margin: 13px 0 6px;
+    font-size: 12px;
+    font-weight: 700;
+    color: rgba(245, 230, 184, 0.9);
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .admin-list-title span { font-family: "JetBrains Mono", monospace; font-weight: 400; opacity: 0.75; }
+  .admin-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 268px;
+    overflow-y: auto;
+  }
+  .admin-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 2px;
+    border-top: 1px solid rgba(245, 230, 184, 0.12);
+    font-size: 12.5px;
+  }
+  .admin-row:first-child { border-top: none; }
+  .admin-row-name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .admin-row-kind { font-size: 10.5px; color: rgba(245, 230, 184, 0.7); }
+  .admin-row-num { font-family: "JetBrains Mono", monospace; font-weight: 700; color: var(--gold); }
+  .admin-row-feedle { font-size: 10.5px; color: rgba(245, 230, 184, 0.62); min-width: 0; }
+  .admin-loading { font-size: 12px; color: rgba(245, 230, 184, 0.75); padding: 6px 2px; }
 </style>
 </head>
 <body>
@@ -806,6 +904,174 @@
 
 <script>
   const FEEDLE_URL = "https://www.feedle.me/profile/d9365c58-2d92-4753-83cb-19492bfcc75b";
+
+  /* ===== 방문자 · 개체 클릭 통계 =====
+     무료 카운터 API(abacus.jasoncameron.dev, CORS *)에 숫자를 쌓습니다.
+     일반 방문자: 집계만 하고 화면에는 통계 UI를 전혀 그리지 않습니다.
+     ?admin=jh2026 으로 들어왔을 때만 상단에 집계 패널이 나오고, 이때는 카운터를 올리지 않습니다. */
+  const STATS_API = "https://abacus.jasoncameron.dev";
+  const STATS_NS = "jhreptile-hyunhee4624-v1";
+  const ADMIN_CODE = "jh2026";
+  const IS_ADMIN = new URLSearchParams(location.search).get("admin") === ADMIN_CODE;
+  const statSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // 한국 시간(Asia/Seoul) 기준 YYYY-MM-DD
+  function kstToday() {
+    try {
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit"
+      }).format(new Date());
+    } catch (_) {
+      return new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+    }
+  }
+
+  function statKey(id, kind) {
+    const safe = String(id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    return "item-" + safe + "-" + kind;
+  }
+
+  async function statHit(key) {
+    try {
+      const res = await fetch(STATS_API + "/hit/" + STATS_NS + "/" + key, { cache: "no-store" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return Number(data && data.value);
+    } catch (_) { return null; }
+  }
+
+  async function statGet(key) {
+    try {
+      const res = await fetch(STATS_API + "/get/" + STATS_NS + "/" + key, { cache: "no-store" });
+      if (res.status === 404) return 0;          // 아직 한 번도 안 눌린 개체
+      if (!res.ok) return null;                  // 429(요청 한도) 등
+      const data = await res.json();
+      return Number(data && data.value);
+    } catch (_) { return null; }
+  }
+
+  // 요청 사이를 살짝 띄워 무료 API의 요청 한도(10초당 30회)를 넘지 않게 합니다.
+  async function statGetPaced(key, gap) {
+    let v = await statGet(key);
+    if (v === null) { await statSleep(1300); v = await statGet(key); }
+    if (gap) await statSleep(gap);
+    return v;
+  }
+
+  // 방문자 수: 같은 브라우저에서 같은 한국 날짜에 두 번 세지 않습니다.
+  const VISIT_STAMP = "jhreptile-stats-visit-day";
+  function countVisitOnce() {
+    const today = kstToday();
+    let seen = null;
+    try { seen = localStorage.getItem(VISIT_STAMP); } catch (_) {}
+    if (seen === today) return;
+    try { localStorage.setItem(VISIT_STAMP, today); } catch (_) {}
+    statHit("visit-" + today);
+    statHit("visit-total");
+  }
+
+  function trackItemView(g) {
+    if (IS_ADMIN || !g || !g.id) return;
+    statHit(statKey(g.id, "views"));
+  }
+
+  function trackFeedle(g) {
+    if (IS_ADMIN || !g || !g.id) return;
+    statHit(statKey(g.id, "feedle"));
+  }
+
+  function bindFeedleTracking() {
+    document.querySelectorAll("#modalActions .feedle-link, #mFeedleBtn").forEach((el) => {
+      el.addEventListener("click", () => trackFeedle(currentItem));
+    });
+  }
+
+  const fmtCount = (v) => (v === null || v === undefined) ? "–" : Number(v).toLocaleString("ko-KR");
+
+  function buildAdminPanel() {
+    document.documentElement.classList.add("admin");
+    const panel = document.createElement("section");
+    panel.className = "admin-panel";
+    panel.id = "adminPanel";
+    panel.innerHTML = `
+      <div class="admin-head">
+        <strong>📊 관리자 통계 (JH REPTILE)</strong>
+        <span class="admin-tag">방문자에게는 안 보임</span>
+        <button type="button" class="admin-refresh" id="adminRefresh">새로고침</button>
+      </div>
+      <div class="admin-summary">
+        <div class="admin-stat">
+          <span class="admin-stat-label">오늘 방문자 (<span id="adminTodayDate"></span>)</span>
+          <strong id="adminToday">–</strong>
+        </div>
+        <div class="admin-stat">
+          <span class="admin-stat-label">누적 방문자</span>
+          <strong id="adminTotal">–</strong>
+        </div>
+      </div>
+      <div class="admin-list-title"><span>개체별 클릭 수</span><span id="adminUpdated"></span></div>
+      <ul class="admin-list" id="adminItemList"><li class="admin-loading">불러오는 중…</li></ul>
+    `;
+    document.querySelector(".wrap").prepend(panel);
+    document.getElementById("adminTodayDate").textContent = kstToday();
+    document.getElementById("adminRefresh").addEventListener("click", loadAdminStats);
+    loadAdminStats();
+  }
+
+  let adminBusy = false;
+  async function loadAdminStats() {
+    if (adminBusy) return;
+    adminBusy = true;
+    const btn = document.getElementById("adminRefresh");
+    const todayEl = document.getElementById("adminToday");
+    const totalEl = document.getElementById("adminTotal");
+    const listEl = document.getElementById("adminItemList");
+    const updEl = document.getElementById("adminUpdated");
+    if (btn) { btn.disabled = true; btn.textContent = "불러오는 중…"; }
+    if (updEl) updEl.textContent = "";
+
+    const todayVal = await statGetPaced("visit-" + kstToday(), 150);
+    const totalVal = await statGetPaced("visit-total", 150);
+    if (todayEl) todayEl.textContent = fmtCount(todayVal);
+    if (totalEl) totalEl.textContent = fmtCount(totalVal);
+
+    const rows = [];
+    for (const g of ITEMS) {
+      const views = await statGetPaced(statKey(g.id, "views"), 150);
+      let feedle = null;
+      if (views && views > 0) feedle = await statGetPaced(statKey(g.id, "feedle"), 150);
+      rows.push({ g, views, feedle });
+    }
+
+    rows.sort((a, b) => (b.views || 0) - (a.views || 0));
+    if (listEl) {
+      listEl.innerHTML = "";
+      rows.forEach(({ g, views, feedle }) => {
+        const li = document.createElement("li");
+        li.className = "admin-row";
+        const name = document.createElement("span");
+        name.className = "admin-row-name";
+        name.textContent = g.name;
+        const kind = document.createElement("span");
+        kind.className = "admin-row-kind";
+        kind.textContent = isNfs(g) ? "부모" : "분양";
+        const num = document.createElement("span");
+        num.className = "admin-row-num";
+        num.textContent = fmtCount(views);
+        const tail = document.createElement("span");
+        tail.className = "admin-row-feedle";
+        tail.textContent = (feedle !== null && feedle > 0) ? "피들 " + fmtCount(feedle) : "";
+        li.append(name, kind, num, tail);
+        listEl.appendChild(li);
+      });
+    }
+    if (updEl) {
+      updEl.textContent = "· " + new Date().toLocaleTimeString("ko-KR", { hour12: false });
+    }
+    if (btn) { btn.disabled = false; btn.textContent = "새로고침"; }
+    adminBusy = false;
+  }
+
 
   // status: "nfs" = 부모정보(판매 안 함) / "sale" = 분양 가능
   // gender: 수컷 · 수컷추정 · 암컷 · 암컷추정 · 미구분
@@ -970,6 +1236,7 @@
 
   function openModal(g) {
     currentItem = g;
+    trackItemView(g);
     document.getElementById("mTitle").textContent = g.name;
     document.getElementById("mImg").src = g.img;
     document.getElementById("mImg").alt = g.name;
@@ -1292,6 +1559,10 @@
   });
 
   render();
+
+  bindFeedleTracking();
+  if (IS_ADMIN) buildAdminPanel();
+  else countVisitOnce();
 </script>
 </body>
 </html>
