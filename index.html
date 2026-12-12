@@ -931,9 +931,11 @@
     return "item-" + safe + "-" + kind;
   }
 
-  async function statHit(key) {
+  // keepalive: 피들 버튼처럼 페이지를 떠나는 클릭에서도 집계 요청이 끊기지 않게 합니다.
+  async function statHit(key, keepalive) {
     try {
-      const res = await fetch(STATS_API + "/hit/" + STATS_NS + "/" + key, { cache: "no-store" });
+      const opts = keepalive ? { cache: "no-store", keepalive: true } : { cache: "no-store" };
+      const res = await fetch(STATS_API + "/hit/" + STATS_NS + "/" + key, opts);
       if (!res.ok) return null;
       const data = await res.json();
       return Number(data && data.value);
@@ -977,7 +979,7 @@
 
   function trackFeedle(g) {
     if (IS_ADMIN || !g || !g.id) return;
-    statHit(statKey(g.id, "feedle"));
+    statHit(statKey(g.id, "feedle"), true);
   }
 
   function bindFeedleTracking() {
