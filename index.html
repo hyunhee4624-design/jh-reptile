@@ -952,12 +952,25 @@
     } catch (_) { return null; }
   }
 
-  // 요청 사이를 살짝 띄워 무료 API의 요청 한도(10초당 30회)를 넘지 않게 합니다.
+  // 요청 사이를 살짝 띄워 무료 API의 요청 한도(10초당 30회)를 넘지 않게 하고,
+  // 한도에 걸리면(429 등) 잠깐씩 더 기다렸다 다시 읽습니다.
   async function statGetPaced(key, gap) {
     let v = await statGet(key);
-    if (v === null) { await statSleep(1300); v = await statGet(key); }
+    let backoff = 1200;
+    for (let i = 0; i < 3 && v === null; i++) {
+      await statSleep(backoff);
+      v = await statGet(key);
+      backoff *= 2;
+    }
     if (gap) await statSleep(gap);
     return v;
+  }
+
+  // 읽지 못한 값은 직전에 확인한 숫자를 그대로 보여 줍니다.
+  const lastCounts = {};
+  function keepCount(key, v) {
+    if (typeof v === "number") lastCounts[key] = v;
+    return (typeof v === "number") ? v : (key in lastCounts ? lastCounts[key] : null);
   }
 
   // 방문자 수: 같은 브라우저에서 같은 한국 날짜에 두 번 세지 않습니다.
@@ -1032,16 +1045,20 @@
     if (btn) { btn.disabled = true; btn.textContent = "불러오는 중…"; }
     if (updEl) updEl.textContent = "";
 
-    const todayVal = await statGetPaced("visit-" + kstToday(), 150);
-    const totalVal = await statGetPaced("visit-total", 150);
+    const todayKey = "visit-" + kstToday();
+    const todayVal = keepCount(todayKey, await statGetPaced(todayKey, 200));
+    const totalVal = keepCount("visit-total", await statGetPaced("visit-total", 200));
     if (todayEl) todayEl.textContent = fmtCount(todayVal);
     if (totalEl) totalEl.textContent = fmtCount(totalVal);
 
     const rows = [];
     for (const g of ITEMS) {
-      const views = await statGetPaced(statKey(g.id, "views"), 150);
+      const vKey = statKey(g.id, "views");
+      const fKey = statKey(g.id, "feedle");
+      const views = keepCount(vKey, await statGetPaced(vKey, 200));
       let feedle = null;
-      if (views && views > 0) feedle = await statGetPaced(statKey(g.id, "feedle"), 150);
+      if (views && views > 0) feedle = keepCount(fKey, await statGetPaced(fKey, 200));
+      else if (fKey in lastCounts) feedle = lastCounts[fKey];
       rows.push({ g, views, feedle });
     }
 
