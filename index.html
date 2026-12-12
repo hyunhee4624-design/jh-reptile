@@ -942,28 +942,20 @@
     } catch (_) { return null; }
   }
 
+  // 무료 API 한도(10초당 30회)에 걸리면(429) 0.6초만 쉬었다 바로 다시 읽습니다.
+  // 통계 패널은 여러 요청을 동시에 보내므로, 오래 기다리기보다 빨리 되살리는 쪽이 빠릅니다.
   async function statGet(key) {
-    try {
-      const res = await fetch(STATS_API + "/get/" + STATS_NS + "/" + key, { cache: "no-store" });
-      if (res.status === 404) return 0;          // 아직 한 번도 안 눌린 개체
-      if (!res.ok) return null;                  // 429(요청 한도) 등
-      const data = await res.json();
-      return Number(data && data.value);
-    } catch (_) { return null; }
-  }
-
-  // 요청 사이를 살짝 띄워 무료 API의 요청 한도(10초당 30회)를 넘지 않게 하고,
-  // 한도에 걸리면(429 등) 잠깐씩 더 기다렸다 다시 읽습니다.
-  async function statGetPaced(key, gap) {
-    let v = await statGet(key);
-    let backoff = 1200;
-    for (let i = 0; i < 3 && v === null; i++) {
-      await statSleep(backoff);
-      v = await statGet(key);
-      backoff *= 2;
+    for (let i = 0; i < 3; i++) {
+      try {
+        const res = await fetch(STATS_API + "/get/" + STATS_NS + "/" + key, { cache: "no-store" });
+        if (res.status === 404) return 0;        // 아직 한 번도 안 눌린 개체
+        if (res.status === 429) { await statSleep(600 * (i + 1)); continue; }
+        if (!res.ok) return null;
+        const data = await res.json();
+        return Number(data && data.value);
+      } catch (_) { return null; }
     }
-    if (gap) await statSleep(gap);
-    return v;
+    return null;                                  // 계속 한도에 걸리면 직전에 읽은 값을 그대로 씁니다
   }
 
   // 읽지 못한 값은 직전에 확인한 숫자를 그대로 보여 줍니다.
@@ -1034,6 +1026,57 @@
   }
 
   let adminBusy = false;
+
+  // 목록의 한 줄을 미리 만들어 두고, 숫자는 읽히는 대로 채워 넣습니다.
+  function adminRowEl(g) {
+    const li = document.createElement("li");
+    li.className = "admin-row";
+    const name = document.createElement("span");
+    name.className = "admin-row-name";
+    name.textContent = g.name;
+    const kind = document.createElement("span");
+    kind.className = "admin-row-kind";
+    kind.textContent = isNfs(g) ? "부모" : "(분양)";
+    const num = document.createElement("span");
+    num.className = "admin-row-num";
+    num.textContent = "…";
+    const tail = document.createElement("span");
+    tail.className = "admin-row-feedle";
+    li.append(name, kind, num, tail);
+    li._num = num;
+    li._tail = tail;
+    return li;
+  }
+
+  function paintAdminRow(r) {
+    r.li._num.textContent = r.filled ? fmtCount(r.views) : "…";
+    r.li._tail.textContent = (r.feedle !== null && r.feedle > 0) ? "피들 " + fmtCount(r.feedle) : "";
+  }
+
+  // 확인된 조회수 순으로 정렬합니다. 아직 못 읽은 줄은 뒤에 그대로 남겨 둡니다.
+  function adminSortRows(listEl, rows) {
+    rows.sort((a, b) => {
+      const av = typeof a.views === "number" ? a.views : -1;
+      const bv = typeof b.views === "number" ? b.views : -1;
+      return bv - av;
+    });
+    const frag = document.createDocumentFragment();
+    rows.forEach((r) => frag.appendChild(r.li));
+    listEl.appendChild(frag);
+  }
+
+  // 한 개체의 클릭 수(조회수와 피들 클릭 수)를 읽어 그 줄에 바로 반영합니다.
+  async function fillAdminRow(r) {
+    const vKey = statKey(r.g.id, "views");
+    const fKey = statKey(r.g.id, "feedle");
+    const views = keepCount(vKey, await statGet(vKey));
+    if (views && views > 0) r.feedle = keepCount(fKey, await statGet(fKey));
+    else if (fKey in lastCounts) r.feedle = lastCounts[fKey];
+    r.views = views;
+    r.filled = true;
+    paintAdminRow(r);
+  }
+
   async function loadAdminStats() {
     if (adminBusy) return;
     adminBusy = true;
@@ -1046,44 +1089,44 @@
     if (updEl) updEl.textContent = "";
 
     const todayKey = "visit-" + kstToday();
-    const todayVal = keepCount(todayKey, await statGetPaced(todayKey, 200));
-    const totalVal = keepCount("visit-total", await statGetPaced("visit-total", 200));
-    if (todayEl) todayEl.textContent = fmtCount(todayVal);
-    if (totalEl) totalEl.textContent = fmtCount(totalVal);
 
-    const rows = [];
-    for (const g of ITEMS) {
+    // 1) 줄은 바로 그리고, 직전에 읽어 둔 숫자가 있으면 먼저 채워 둡니다.
+    const rows = ITEMS.map((g) => {
+      const r = { g, views: null, feedle: null, filled: false, li: adminRowEl(g) };
       const vKey = statKey(g.id, "views");
       const fKey = statKey(g.id, "feedle");
-      const views = keepCount(vKey, await statGetPaced(vKey, 200));
-      let feedle = null;
-      if (views && views > 0) feedle = keepCount(fKey, await statGetPaced(fKey, 200));
-      else if (fKey in lastCounts) feedle = lastCounts[fKey];
-      rows.push({ g, views, feedle });
-    }
-
-    rows.sort((a, b) => (b.views || 0) - (a.views || 0));
+      if (vKey in lastCounts) { r.views = lastCounts[vKey]; r.filled = true; }
+      if (fKey in lastCounts) r.feedle = lastCounts[fKey];
+      paintAdminRow(r);
+      return r;
+    });
     if (listEl) {
       listEl.innerHTML = "";
-      rows.forEach(({ g, views, feedle }) => {
-        const li = document.createElement("li");
-        li.className = "admin-row";
-        const name = document.createElement("span");
-        name.className = "admin-row-name";
-        name.textContent = g.name;
-        const kind = document.createElement("span");
-        kind.className = "admin-row-kind";
-        kind.textContent = isNfs(g) ? "부모" : "(분양)";
-        const num = document.createElement("span");
-        num.className = "admin-row-num";
-        num.textContent = fmtCount(views);
-        const tail = document.createElement("span");
-        tail.className = "admin-row-feedle";
-        tail.textContent = (feedle !== null && feedle > 0) ? "피들 " + fmtCount(feedle) : "";
-        li.append(name, kind, num, tail);
-        listEl.appendChild(li);
-      });
+      const frag = document.createDocumentFragment();
+      rows.forEach((r) => frag.appendChild(r.li));
+      listEl.appendChild(frag);
+      adminSortRows(listEl, rows);
     }
+
+    // 2) 오늘·누적 방문자와 분양 중 개체는 한 번에 병렬로 읽습니다 → 0.5초 안에 핵심 숫자가 뜹니다.
+    const saleRows = rows.filter((r) => !isNfs(r.g));
+    const [, todayVal, totalVal] = await Promise.all([
+      Promise.all(saleRows.map(fillAdminRow)),
+      statGet(todayKey).then((v) => keepCount(todayKey, v)),
+      statGet("visit-total").then((v) => keepCount("visit-total", v))
+    ]);
+    if (todayEl) todayEl.textContent = fmtCount(todayVal);
+    if (totalEl) totalEl.textContent = fmtCount(totalVal);
+    if (listEl) adminSortRows(listEl, rows);
+
+    // 3) 나머지 부모정보 개체는 5개씩 묶어 병렬로 읽습니다(무료 한도 10초당 30회 안쪽).
+    const parents = rows.filter((r) => isNfs(r.g));
+    for (let i = 0; i < parents.length; i += 5) {
+      await Promise.all(parents.slice(i, i + 5).map(fillAdminRow));
+      if (listEl) adminSortRows(listEl, rows);
+      if (i + 5 < parents.length) await statSleep(250);
+    }
+
     if (updEl) {
       updEl.textContent = "· " + new Date().toLocaleTimeString("ko-KR", { hour12: false });
     }
